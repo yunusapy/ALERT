@@ -51,9 +51,225 @@ var RUNOUT_SCALE = 90;
 
 var WARN_PALETTE = ['#00b050','#ffff00','#ff9900','#ff0000'];
 var WARN_NAMES   = ['1 – Advisory','2 – Watch','3 – Warning','4 – Emergency'];
-var SUS_PALETTE  = ['#edf8fb','#b2e2e2','#66c2a4','#2ca25f','#006d2c'];
+var SUS_PALETTE  = ['#08306b','#4292c6','#9ecae1','#fb6a4a','#cb181d'];
 var SUS_NAMES    = ['1 – Very Low','2 – Low','3 – Moderate','4 – High','5 – Very High'];
 var DATE_REGEX   = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+// =============================================================================
+// [NEW] REGION THRESHOLD PRESETS
+//
+// Each entry: { label, a, b, ref, durRange }
+//   label    — shown in the dropdown
+//   a / b    — I = a · D^b  coefficients
+//   ref      — citation shown in the info label
+//   durRange — valid duration range (hours) shown as a hint
+//
+// Sources drawn from the published catalogue supplied by the user.
+// Western Ghats uses the project-specific DNN-calibrated values (default).
+// =============================================================================
+
+var REGION_PRESETS = {
+  // ── Western Ghats (project default) ───────────────────────────────────────
+  'wg_dnn': {
+    label:    'Western Ghats / Kerala — DNN calibrated (project default)',
+    a: 9.24,  b: -0.35,
+    ref:      'Project-specific DNN calibration (IISER)',
+    durRange: '6–24 h',
+    lon: 76.5, lat: 10.5, zoom: 7
+  },
+
+  // ── Global ─────────────────────────────────────────────────────────────────
+  'global_caine1980': {
+    label:    'Global — Caine (1980)',
+    a: 14.82, b: -0.39,
+    ref:      'Caine (1980), N=73, global',
+    durRange: '0.167–500 h',
+    lon: 0, lat: 20, zoom: 2
+  },
+  'global_guzzetti2008': {
+    label:    'Global — Guzzetti et al. (2008)',
+    a: 2.20,  b: -0.44,
+    ref:      'Guzzetti et al. (2008), N=2626, 1% exceedance, global',
+    durRange: '0.1–1000 h',
+    lon: 0, lat: 20, zoom: 2
+  },
+  'global_jia2020': {
+    label:    'Global — Jia et al. (2020)',
+    a: 2.57,  b: -0.48,
+    ref:      'Jia et al. (2020), N=5045, 22% exceedance, global',
+    durRange: '3–1000 h',
+    lon: 0, lat: 20, zoom: 2
+  },
+
+  // ── Italy (national / continental) ────────────────────────────────────────
+  'italy_guzzetti2025': {
+    label:    'Italy — Guzzetti et al. (2025)  [recommended for Italy]',
+    a: 5.30,  b: -0.61,
+    ref:      'Guzzetti et al. (2025), N=2000, 1% exceedance, Italy national',
+    durRange: '1–1212 h',
+    lon: 12.5, lat: 42.5, zoom: 6
+  },
+  'italy_brunetti2010': {
+    label:    'Italy — Brunetti et al. (2010)',
+    a: 12.17, b: -0.64,
+    ref:      'Brunetti et al. (2010), N=753, 5% exceedance, Italy national',
+    durRange: '0.2–1440 h',
+    lon: 12.5, lat: 42.5, zoom: 6
+  },
+  'italy_peruccacci2017': {
+    label:    'Italy — Peruccacci et al. (2017)',
+    a: 7.70,  b: -0.61,
+    ref:      'Peruccacci et al. (2017), N=2309, 5% exceedance, Italy national',
+    durRange: '1–1212 h',
+    lon: 12.5, lat: 42.5, zoom: 6
+  },
+  'italy_guzzetti2007_cadses': {
+    label:    'Central-East Europe (CADSES) — Guzzetti et al. (2007)',
+    a: 9.40,  b: -0.56,
+    ref:      'Guzzetti et al. (2007), N=663, 2% exceedance, CADSES continental',
+    durRange: '0.1–10000 h',
+    lon: 20.0, lat: 45.0, zoom: 4
+  },
+
+  // ── Japan ─────────────────────────────────────────────────────────────────
+  'japan_jibson1989': {
+    label:    'Japan — Jibson (1989)',
+    a: 39.71, b: -0.62,
+    ref:      'Jibson (1989), Japan national',
+    durRange: '0.5–12 h',
+    lon: 138.0, lat: 36.5, zoom: 5
+  },
+  'japan_saito2010': {
+    label:    'Japan — Saito et al. (2010)',
+    a: 2.18,  b: -0.26,
+    ref:      'Saito et al. (2010), N=1174, 2% exceedance, Japan national',
+    durRange: '3–537 h',
+    lon: 138.0, lat: 36.5, zoom: 5
+  },
+  
+  // ── Taiwan-China ─────────────────────────────────────────────────────────────────
+  'taiwan_chen2015': {
+    label:    'Taiwan — Chen (2015)',
+    a: 18.10, b: -0.17,
+    ref:      'Chen et al. (2015), Taiwan national',
+    durRange: '2–71 h',
+    lon: 121.0, lat: 23.5, zoom: 5
+  },
+  'China_Li2025': {
+    label:    'China — Li et al. (2025)',
+    a: 28.07,  b: -0.77,
+    ref:      'Li et al. (2025), Southwest China',
+    durRange: '3–473 h',
+    lon: 97.0, lat: 26.5, zoom: 5
+  },
+
+  // ── India ─────────────────────────────────────────────────────────────────
+  'india_darjeeling_mandal2021': {
+    label:    'India — Darjeeling-Sikkim Himalayas, Mandal & Sarkar (2021)',
+    a: 20.10, b: -0.45,
+    ref:      'Mandal & Sarkar (2021), N=267, 0% exceedance, NH-10 corridor India',
+    durRange: '24–216 h',
+    lon: 88.4, lat: 27.1, zoom: 9
+  },
+  'india_sikkim_harilal2019': {
+    label:    'India — Sikkim, Harilal et al. (2019)',
+    a: 43.26, b: -0.78,
+    ref:      'Harilal et al. (2019), N=88, 0% exceedance, Sikkim India',
+    durRange: '24–720 h',
+    lon: 88.5, lat: 27.5, zoom: 9
+  },
+  'india_wayanad_abraham2020': {
+    label:    'India — Wayanad District, Abraham et al. (2020b)',
+    a: 2.09,  b: -0.24,
+    ref:      'Abraham et al. (2020b), N=123, 5% exceedance, Wayanad India',
+    durRange: '24–913 h',
+    lon: 76.1, lat: 11.6, zoom: 10
+  },
+  'india_idukki_abraham2019': {
+    label:    'India — Idukki District, Abraham et al. (2019)',
+    a: 0.90,  b: -0.16,
+    ref:      'Abraham et al. (2019), N=225, 5% exceedance, Idukki India',
+    durRange: '24–744 h',
+    lon: 77.0, lat: 10.0, zoom: 9
+  },
+  'india_kashmir_shah2024': {
+    label:    'India — Kashmir Valley, Shah et al. (2024)',
+    a: 1.1953, b: -0.352,
+    ref:      'Shah et al. (2024), N=156, 1% exceedance, Kashmir India',
+    durRange: '24–360 h',
+    lon: 74.8, lat: 34.1, zoom: 8
+  },
+
+  // ── South Korea ───────────────────────────────────────────────────────────
+  'korea_kim2021': {
+    label:    'South Korea — Kim et al. (2021)',
+    a: 10.40, b: -0.31,
+    ref:      'Kim et al. (2021), N=613, 2% exceedance, South Korea national',
+    durRange: '4–84 h',
+    lon: 127.5, lat: 36.5, zoom: 7
+  },
+
+  // ── China ─────────────────────────────────────────────────────────────────
+  'china_ma2015_zhejiang': {
+    label:    'China — Zhejiang Province, Ma et al. (2015)',
+    a: 52.86, b: -0.45,
+    ref:      'Ma et al. (2015), N=1569, Zhejiang China regional',
+    durRange: '1–24 h',
+    lon: 120.2, lat: 29.1, zoom: 7
+  },
+  'china_he2020': {
+    label:    'China — He et al. (2020)',
+    a: 0.53,  b: -0.30,
+    ref:      'He et al. (2020), N=276, 10% exceedance, China national',
+    durRange: '1–44 h',
+    lon: 104.0, lat: 35.0, zoom: 4
+  },
+
+  // ── Slovenia ──────────────────────────────────────────────────────────────
+  'slovenia_jordanova2020': {
+    label:    'Slovenia — Jordanova et al. (2020)',
+    a: 6.80,  b: -0.60,
+    ref:      'Jordanova et al. (2020), N=368, 5% exceedance, Slovenia national',
+    durRange: '2–1149 h',
+    lon: 14.8, lat: 46.1, zoom: 8
+  },
+
+  // ── Malaysia ──────────────────────────────────────────────────────────────
+  'malaysia_maturidi2021': {
+    label:    'Malaysia — Peninsular, Maturidi et al. (2021)',
+    a: 17.50, b: -0.722,
+    ref:      'Maturidi et al. (2021), N=37, Peninsular Malaysia',
+    durRange: '1–263 h',
+    lon: 102.5, lat: 3.8, zoom: 7
+  },
+
+  // ── Sri Lanka ─────────────────────────────────────────────────────────────
+  'srilanka_nawagamuwa2017': {
+    label:    'Sri Lanka — Nawagamuwa & Perera (2017)',
+    a: 14.02, b: -0.30,
+    ref:      'Nawagamuwa & Perera (2017), N=7, Sri Lanka national',
+    durRange: '1–12 h',
+    lon: 80.7, lat: 7.8, zoom: 8
+  },
+
+  // ── France (Alps) ─────────────────────────────────────────────────────────
+  'france_alps_barthelemy2025': {
+    label:    'France — Alpes-Maritimes, Barthélemy et al. (2025)',
+    a: 8.29,  b: -0.69,
+    ref:      'Barthélemy et al. (2025), N=218, 5% exceedance, French Alps',
+    durRange: '3–169 h',
+    lon: 7.2, lat: 43.9, zoom: 9
+  },
+
+  // ── Spain (Pyrenees) ──────────────────────────────────────────────────────
+  'spain_pyrenees_oorthuis2023': {
+    label:    'Spain — Central Pyrenees, Oorthuis et al. (2023)',
+    a: 11.03, b: -0.75,
+    ref:      'Oorthuis et al. (2023), N=37, 13.5% exceedance, Pyrenees Spain',
+    durRange: '0.3–7 h',
+    lon: 1.0, lat: 42.5, zoom: 9
+  }
+};
 
 // =============================================================================
 // SHARED STATE  (Warning → Runout → Buildings pipeline)
@@ -119,7 +335,7 @@ var susSelect = ui.Select({
     {label: 'Western Ghats — DNN (regional, Kerala/WG)', value: 'wg'},
     {label: 'Global — NASA GLS (1 km, worldwide)',        value: 'gls'}
   ],
-  value: 'wg',
+  value: 'gls',
   style: {width: '100%', margin: '0 0 4px 0'}
 });
 panel.add(susSelect);
@@ -166,6 +382,56 @@ susSelect.onChange(function(val) {
 // ── ID Threshold ──────────────────────────────────────────────────────────────
 
 panel.add(sectionLabel('── ID Threshold  I = a · D^b ──'));
+
+// =============================================================================
+// [NEW] REGION PRESET DROPDOWN
+// Placed directly below the ID Threshold section label.
+// Changing the selection auto-fills a and b; the user can still edit manually.
+// =============================================================================
+
+panel.add(ui.Label('Region / literature preset:', {
+  fontSize: '11px', fontWeight: 'bold', color: '#333', margin: '4px 0 2px 0'
+}));
+
+// Build dropdown items list from REGION_PRESETS object
+var presetItems = [];
+presetItems.push({label: '— Select a region preset —', value: 'none'});
+var presetKeys = Object.keys(REGION_PRESETS);
+for (var pi = 0; pi < presetKeys.length; pi++) {
+  presetItems.push({
+    label: REGION_PRESETS[presetKeys[pi]].label,
+    value: presetKeys[pi]
+  });
+}
+
+var regionPresetSelect = ui.Select({
+  items:  presetItems,
+  value:  'wg_dnn',         // default = Western Ghats
+  style:  {width: '100%', margin: '0 0 2px 0'}
+});
+panel.add(regionPresetSelect);
+
+// Info label — shows citation + valid duration range after selection
+var presetInfoLabel = ui.Label(
+  'Ref: Project-specific DNN calibration (IISER)  |  Valid: 6–24 h',
+  {fontSize: '10px', color: '#336699', margin: '0 0 6px 2px'}
+);
+panel.add(presetInfoLabel);
+
+// onChange handler — update a/b boxes, info label, and fly the map to the region
+regionPresetSelect.onChange(function(key) {
+  if (key === 'none' || !REGION_PRESETS[key]) {
+    presetInfoLabel.setValue('Select a preset to auto-fill a and b.');
+    return;
+  }
+  var p = REGION_PRESETS[key];
+  aBox.setValue(String(p.a));
+  bBox.setValue(String(p.b));
+  presetInfoLabel.setValue('Ref: ' + p.ref + '  |  Valid: ' + p.durRange);
+  map.setCenter(p.lon, p.lat, p.zoom);
+});
+
+// ── a / b inputs (unchanged — preset just writes values into these) ───────────
 var aRow  = makeInput('Coefficient a  (mm/hr at D = 1 hr)', DEFAULT_A,  'e.g. 9.24');
 var bRow  = makeInput('Exponent b  (must be negative)',      DEFAULT_B,  'e.g. -0.35');
 panel.add(aRow.widget);
@@ -301,40 +567,185 @@ activateTab(0);
 // =============================================================================
 // LEGEND
 // =============================================================================
+// =====================================
+// COMPACT HORIZONTAL LEGEND
+// =====================================
 
+// Main legend panel
 var legend = ui.Panel({
-  style: {position: 'bottom-left', padding: '8px 12px',
-          backgroundColor: 'white', width: '215px'}
+  layout: ui.Panel.Layout.flow('horizontal'),
+  style: {
+    position: 'bottom-right',
+    padding: '6px 10px',
+    backgroundColor: 'rgba(255,255,255,0.82)',
+    border: '1px solid lightgray'
+  }
 });
 
+// -------------------------------------
+// COMMON ROW FUNCTION
+// -------------------------------------
+
 function legendRow(color, label) {
-  var row = ui.Panel({layout: ui.Panel.Layout.Flow('horizontal'), style: {margin: '1px 0'}});
-  row.add(ui.Label('', {backgroundColor: color, padding: '7px', margin: '0 7px 0 0'}));
-  row.add(ui.Label(label, {fontSize: '11px'}));
-  legend.add(row);
+  var row = ui.Panel({
+    layout: ui.Panel.Layout.flow('horizontal'),
+    style: {margin: '1px 0'}
+  });
+
+  row.add(ui.Label('', {
+    backgroundColor: color,
+    padding: '6px',
+    margin: '0 5px 0 0'
+  }));
+
+  row.add(ui.Label(label, {
+    fontSize: '10px',
+    margin: '0 8px 0 0'
+  }));
+
+  return row;
 }
 
-legend.add(ui.Label('Warning levels',
-  {fontWeight: 'bold', fontSize: '12px', margin: '0 0 4px 0'}));
-for (var i = 0; i < 4; i++) legendRow(WARN_PALETTE[i], WARN_NAMES[i]);
+// -------------------------------------
+// SECTION FUNCTION
+// -------------------------------------
 
-legend.add(ui.Label('Susceptibility',
-  {fontWeight: 'bold', fontSize: '12px', margin: '7px 0 4px 0'}));
-for (var j = 0; j < 5; j++) legendRow(SUS_PALETTE[j], SUS_NAMES[j]);
+function legendSection(title) {
 
-legend.add(ui.Label('Runout zones',
-  {fontWeight: 'bold', fontSize: '12px', margin: '7px 0 4px 0'}));
-legendRow('#3B8BD4', 'Runout zone (current)');
-legendRow('#185FA5', 'Runout zone (24 h fc)');
+  var panel = ui.Panel({
+    style: {margin: '0 18px 0 0'}
+  });
 
-legend.add(ui.Label('Building exposure',
-  {fontWeight: 'bold', fontSize: '12px', margin: '7px 0 4px 0'}));
-legendRow('#888888', 'All buildings');
-legendRow('#FFD700', 'High susceptibility');
-legendRow('#FF8C00', 'In runout zone');
-legendRow('#FF0000', 'Runout + high sus (max risk)');
+  panel.add(ui.Label(title, {
+    fontWeight: 'bold',
+    fontSize: '11px',
+    margin: '0 0 3px 0'
+  }));
+
+  return panel;
+}
+
+// =====================================
+// WARNING LEVELS
+// =====================================
+
+var warningPanel = legendSection('Warning levels');
+
+for (var i = 0; i < 4; i++) {
+  warningPanel.add(
+    legendRow(WARN_PALETTE[i], WARN_NAMES[i])
+  );
+}
+
+legend.add(warningPanel);
+
+// =====================================
+// SUSCEPTIBILITY
+// =====================================
+
+var susPanel = legendSection('Susceptibility');
+
+for (var j = 0; j < 5; j++) {
+  susPanel.add(
+    legendRow(SUS_PALETTE[j], SUS_NAMES[j])
+  );
+}
+
+legend.add(susPanel);
+
+// =====================================
+// RUNOUT ZONES
+// =====================================
+
+var runoutPanel = legendSection('Runout zones');
+
+runoutPanel.add(
+  legendRow('#3B8BD4', 'Current')
+);
+
+runoutPanel.add(
+  legendRow('#185FA5', '24 h forecast')
+);
+
+legend.add(runoutPanel);
+
+// =====================================
+// BUILDING EXPOSURE
+// =====================================
+
+var buildingPanel = legendSection('Building exposure');
+
+buildingPanel.add(
+  legendRow('#888888', 'All buildings')
+);
+
+buildingPanel.add(
+  legendRow('#FFD700', 'High susceptibility')
+);
+
+buildingPanel.add(
+  legendRow('#FF8C00', 'In runout zone')
+);
+
+buildingPanel.add(
+  legendRow('#FF0000', 'Maximum risk')
+);
+
+legend.add(buildingPanel);
+
+// =====================================
+// RAINFALL SECTION
+// =====================================
+
+var rainPanel = legendSection('Rainfall (mm)');
+
+var rainPalette = [
+ '#d4f0ff','#92c5de','#4393c3','#2166ac',
+  '#1a9850','#66bd63','#d9ef8b','#fee08b',
+  '#fdae61','#f46d43','#d73027','#a50026'
+];
+
+// Gradient image
+var gradient = ee.Image.pixelLonLat().select('longitude');
+
+var legendImage = gradient.visualize({
+  min: 0,
+  max: 100,
+  palette: rainPalette
+});
+
+// Color bar
+rainPanel.add(ui.Thumbnail({
+  image: legendImage,
+  params: {
+    bbox: '0,0,100,10',
+    dimensions: '180x14'
+  },
+  style: {
+    stretch: 'horizontal',
+    margin: '2px 0'
+  }
+}));
+
+// Labels
+rainPanel.add(ui.Panel([
+  ui.Label('0', {fontSize: '9px'}),
+  ui.Label('50', {
+    stretch: 'horizontal',
+    textAlign: 'center',
+    fontSize: '9px'
+  }),
+  ui.Label('100', {fontSize: '9px'})
+], ui.Panel.Layout.flow('horizontal')));
+
+legend.add(rainPanel);
+
+// =====================================
+// ADD LEGEND TO MAP
+// =====================================
 
 map.add(legend);
+
 
 // =============================================================================
 // INPUT VALIDATION
@@ -655,11 +1066,12 @@ if (v.geomVal !== '') {
     _roi = _sus.geometry();   // regional asset → safe
   } else {
     // GLS is global → must avoid using full global geometry (too heavy)
-    _roi = ee.Geometry.Rectangle([25, -10, 180, 80], null, false);
+    _roi = ee.Geometry.Rectangle([-165, -53,
+    176, 71], null, false);
   }
 }
 
-  map.centerObject(_roi, (v.susMode === 'wg') ? 10 : 4);
+
 
   // ── Time window ────────────────────────────────────────────────────────────
   var historical = (v.dateVal !== '');
@@ -704,14 +1116,42 @@ if (v.geomVal !== '') {
     var warn_6h  = makeWarning(R6f,  _sus, _roi);
     var warn_12h = makeWarning(R12f, _sus, _roi);
     _warn_24h    = makeWarning(R24f, _sus, _roi);
+    
+    
+var rainPalette = [
+  '#d4f0ff',
+  '#92c5de',
+  '#4393c3',
+  '#2166ac',
+  '#1a9850',
+  '#66bd63',
+  '#d9ef8b',
+  '#fee08b',
+  '#fdae61',
+  '#f46d43',
+  '#d73027',
+  '#a50026'
+];
+// Visualization parameters
+var rainVis = {
+  min: 0,
+  max: 50,
+  palette: rainPalette,
+  opacity: 0.55
+};
 
-    map.addLayer(warn_6h,   wVis, 'Forecast Risk — next 6 h  (ECMWF)');
-    map.addLayer(warn_12h,  wVis, 'Forecast Risk — next 12 h  (ECMWF)');
-    map.addLayer(_warn_24h, wVis, 'Forecast Risk — next 24 h  (ECMWF)');
-    map.addLayer(P24f, {min:0, max:100}, 'Rain check24');
-    map.addLayer(P12f, {min:0, max:100}, 'Rain check12');
-    map.addLayer(P6f, {min:0, max:100}, 'Rain check6');
+// Add layers
+
+    map.addLayer(P24f, rainVis, 'Rain Forecast 24 h ECMWF');
+    map.addLayer(P12f, rainVis, 'Rain Forecast 12 h ECMWF', false);
+    map.addLayer(P6f, rainVis, 'Rain Forecast 6 h ECMWF', false);
+    map.addLayer(warn_6h,   wVis, 'Landslide Forecast Risk — next 6 h', false);
+    map.addLayer(warn_12h,  wVis, 'Landslide Forecast Risk — next 12 h', false);
+    map.addLayer(_warn_24h, wVis, 'Landslide Forecast Risk — next 24 h');
   }
+
+  // ── Legend_Rain ────────────────────────────────────────────────
+
 
   // ── Display: susceptibility ────────────────────────────────────────────────
   var susLabel = (v.susMode === 'wg') ? 'WG DNN' : 'Global GLS';
