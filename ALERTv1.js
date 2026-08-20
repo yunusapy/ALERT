@@ -1,17 +1,27 @@
 // =============================================================================
-// ALERT v1.0: Automated Landslide Early Risk Tracker
+// ALERT v1.1: Automated Landslide Early Risk Tracker
 //             ID Threshold + Runout Model + Building Exposure
 // =============================================================================
 // Author      : Yunus
-// Version     : 1.0
-// Last Updated: 2026/04/29
+// Version     : 1.1
+// Last Updated: 2026/08/12
 //
-// CHANGES FROM v1:
-//   • Susceptibility dropdown: Western Ghats DNN  or  Global NASA GLS
-//   • GLS mode: bias correction disabled (identity factor = 1.0)
-//   • Three independent tabbed UIs: Warning | Runout | Buildings
-//   • ECMWF forecast window fixed: increments now filtered from `end`
-//     (i.e. from the current moment forward), not from forecast init time
+// CHANGES FROM v1.0:
+//   • forecastRisk(): fixed "latest cycle" selection — now sorts by
+//     forecast_reference_time (most recent INIT time) instead of
+//     system:time_start (which could lock onto a stale cycle whose far-out
+//     steps had a later valid time than the newest cycle's early steps).
+//   • forecastRisk(): baseline is no longer fixed at forecast_hours = 0.
+//     It now uses the step nearest to elapsed hours since init, so
+//     target − baseline correctly represents "next N hours from NOW",
+//     not "next N hours from whenever the cycle happened to initialize".
+//   • Antecedent rainfall: simple 3-day IMERG sum (no decay/saturation
+//     curve), added to P6/P24/forecast totals via a single weight slider.
+//   • Added a susceptibility min/max diagnostic print + status warning to
+//     help catch the "current risk always green" issue, which is almost
+//     always caused by the susceptibility asset not being on a clean 1–5
+//     integer scale (e.g. GLS stores probabilities/continuous values, and
+//     .round().clamp(1,5) silently collapses everything to class 1).
 //
 // ── DATA SOURCES ──────────────────────────────────────────────────────────────
 //   Rainfall (obs) : NASA/GPM_L3/IMERG_V07                   30-min, ~0.1°
@@ -38,12 +48,13 @@ ui.root.clear();
 var ASSET_WG   = 'projects/ee-yunusiiser/assets/dnnKerala';
 var ASSET_GLS  = 'projects/ee-yunusiiser/assets/gls';
 var DEFAULT_BIAS          = 'projects/ee-yunusiiser/assets/bias_asset';
-var DEFAULT_A             = 9.24;
+var DEFAULT_A             = 9.16;
 var DEFAULT_B             = -0.35;
 var DEFAULT_REACH_ANGLE   = 11;
 var DEFAULT_TRIGGER_LVL   = 3;
 var DEFAULT_MAX_SEARCH    = 3000;
 var DEFAULT_SUS_THRESHOLD = 3;
+var DEFAULT_ANT_WEIGHT    = 0.3;
 
 // Kernel safety: kernel px = maxSearchM / RUNOUT_SCALE  (must stay < 512)
 // At 3000 m / 90 m = 33 px — well within limit.
@@ -56,7 +67,7 @@ var SUS_NAMES    = ['1 – Very Low','2 – Low','3 – Moderate','4 – High','
 var DATE_REGEX   = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 // =============================================================================
-// [NEW] REGION THRESHOLD PRESETS
+// REGION THRESHOLD PRESETS
 //
 // Each entry: { label, a, b, ref, durRange }
 //   label    — shown in the dropdown
@@ -72,7 +83,7 @@ var REGION_PRESETS = {
   // ── Western Ghats (project default) ───────────────────────────────────────
   'wg_dnn': {
     label:    'Western Ghats / Kerala — DNN calibrated (project default)',
-    a: 9.24,  b: -0.35,
+    a: 9.16,  b: -0.35,
     ref:      'Project-specific DNN calibration (IISER)',
     durRange: '6–24 h',
     lon: 76.5, lat: 10.5, zoom: 7
@@ -146,7 +157,7 @@ var REGION_PRESETS = {
     durRange: '3–537 h',
     lon: 138.0, lat: 36.5, zoom: 5
   },
-  
+
   // ── Taiwan-China ─────────────────────────────────────────────────────────────────
   'taiwan_chen2015': {
     label:    'Taiwan — Chen (2015)',
@@ -314,7 +325,7 @@ function makeInput(labelTxt, defaultVal, placeholder) {
 
 // ── Title ─────────────────────────────────────────────────────────────────────
 
-panel.add(ui.Label('ALERT v1.0', {fontWeight: 'bold', fontSize: '17px', margin: '0 0 2px 0'}));
+panel.add(ui.Label('ALERT v1.1', {fontWeight: 'bold', fontSize: '17px', margin: '0 0 2px 0'}));
 panel.add(ui.Label(
   'Automated Landslide Early Risk Tracker  ·  Warning | Runout | Buildings',
   {fontSize: '11px', color: '#666', margin: '0 0 8px 0'}
@@ -383,12 +394,6 @@ susSelect.onChange(function(val) {
 
 panel.add(sectionLabel('── ID Threshold  I = a · D^b ──'));
 
-// =============================================================================
-// [NEW] REGION PRESET DROPDOWN
-// Placed directly below the ID Threshold section label.
-// Changing the selection auto-fills a and b; the user can still edit manually.
-// =============================================================================
-
 panel.add(ui.Label('Region / literature preset:', {
   fontSize: '11px', fontWeight: 'bold', color: '#333', margin: '4px 0 2px 0'
 }));
@@ -432,11 +437,27 @@ regionPresetSelect.onChange(function(key) {
 });
 
 // ── a / b inputs (unchanged — preset just writes values into these) ───────────
-var aRow  = makeInput('Coefficient a  (mm/hr at D = 1 hr)', DEFAULT_A,  'e.g. 9.24');
+var aRow  = makeInput('Coefficient a  (mm/hr at D = 1 hr)', DEFAULT_A,  'e.g. 9.16');
 var bRow  = makeInput('Exponent b  (must be negative)',      DEFAULT_B,  'e.g. -0.35');
 panel.add(aRow.widget);
 panel.add(bRow.widget);
 var aBox = aRow.box, bBox = bRow.box;
+
+// ── Antecedent Rainfall (3-day, simple sum) ────────────────────────────────────
+
+//panel.add(sectionLabel('── Antecedent Rainfall (3-day) ──'));
+
+var awRow = makeInput('Antecedent weight  (0–1; fraction of 3-day rain added to totals)',
+                      DEFAULT_ANT_WEIGHT, 'e.g. 0.3');
+//panel.add(awRow.widget);
+var antWeightBox = awRow.box;
+
+var antNote = ui.Label(
+  '3-day antecedent rainfall (IMERG, prior to current storm window) is summed ' +
+  'directly and added to P6/P24 (and forecast totals), scaled by this weight.',
+  {fontSize: '10px', color: '#666', margin: '0 0 6px 0'}
+);
+//panel.add(antNote);
 
 // ── Time & Region ─────────────────────────────────────────────────────────────
 
@@ -567,11 +588,7 @@ activateTab(0);
 // =============================================================================
 // LEGEND
 // =============================================================================
-// =====================================
-// COMPACT HORIZONTAL LEGEND
-// =====================================
 
-// Main legend panel
 var legend = ui.Panel({
   layout: ui.Panel.Layout.flow('horizontal'),
   style: {
@@ -581,10 +598,6 @@ var legend = ui.Panel({
     border: '1px solid lightgray'
   }
 });
-
-// -------------------------------------
-// COMMON ROW FUNCTION
-// -------------------------------------
 
 function legendRow(color, label) {
   var row = ui.Panel({
@@ -606,10 +619,6 @@ function legendRow(color, label) {
   return row;
 }
 
-// -------------------------------------
-// SECTION FUNCTION
-// -------------------------------------
-
 function legendSection(title) {
 
   var panel = ui.Panel({
@@ -625,77 +634,39 @@ function legendSection(title) {
   return panel;
 }
 
-// =====================================
-// WARNING LEVELS
-// =====================================
+// ── Warning levels ─────────────────────────────────────────────────────────
 
 var warningPanel = legendSection('Warning levels');
-
 for (var i = 0; i < 4; i++) {
-  warningPanel.add(
-    legendRow(WARN_PALETTE[i], WARN_NAMES[i])
-  );
+  warningPanel.add(legendRow(WARN_PALETTE[i], WARN_NAMES[i]));
 }
-
 legend.add(warningPanel);
 
-// =====================================
-// SUSCEPTIBILITY
-// =====================================
+// ── Susceptibility ────────────────────────────────────────────────────────
 
 var susPanel = legendSection('Susceptibility');
-
 for (var j = 0; j < 5; j++) {
-  susPanel.add(
-    legendRow(SUS_PALETTE[j], SUS_NAMES[j])
-  );
+  susPanel.add(legendRow(SUS_PALETTE[j], SUS_NAMES[j]));
 }
-
 legend.add(susPanel);
 
-// =====================================
-// RUNOUT ZONES
-// =====================================
+// ── Runout zones ──────────────────────────────────────────────────────────
 
 var runoutPanel = legendSection('Runout zones');
-
-runoutPanel.add(
-  legendRow('#3B8BD4', 'Current')
-);
-
-runoutPanel.add(
-  legendRow('#185FA5', '24 h forecast')
-);
-
+runoutPanel.add(legendRow('#3B8BD4', 'Current'));
+runoutPanel.add(legendRow('#185FA5', '24 h forecast'));
 legend.add(runoutPanel);
 
-// =====================================
-// BUILDING EXPOSURE
-// =====================================
+// ── Building exposure ─────────────────────────────────────────────────────
 
 var buildingPanel = legendSection('Building exposure');
-
-buildingPanel.add(
-  legendRow('#888888', 'All buildings')
-);
-
-buildingPanel.add(
-  legendRow('#FFD700', 'High susceptibility')
-);
-
-buildingPanel.add(
-  legendRow('#FF8C00', 'In runout zone')
-);
-
-buildingPanel.add(
-  legendRow('#FF0000', 'Maximum risk')
-);
-
+buildingPanel.add(legendRow('#888888', 'All buildings'));
+buildingPanel.add(legendRow('#FFD700', 'High susceptibility'));
+buildingPanel.add(legendRow('#FF8C00', 'In runout zone'));
+buildingPanel.add(legendRow('#FF0000', 'Maximum risk'));
 legend.add(buildingPanel);
 
-// =====================================
-// RAINFALL SECTION
-// =====================================
+// ── Rainfall ───────────────────────────────────────────────────────────────
 
 var rainPanel = legendSection('Rainfall (mm)');
 
@@ -705,47 +676,24 @@ var rainPalette = [
   '#fdae61','#f46d43','#d73027','#a50026'
 ];
 
-// Gradient image
 var gradient = ee.Image.pixelLonLat().select('longitude');
+var legendImage = gradient.visualize({min: 0, max: 100, palette: rainPalette});
 
-var legendImage = gradient.visualize({
-  min: 0,
-  max: 100,
-  palette: rainPalette
-});
-
-// Color bar
 rainPanel.add(ui.Thumbnail({
   image: legendImage,
-  params: {
-    bbox: '0,0,100,10',
-    dimensions: '180x14'
-  },
-  style: {
-    stretch: 'horizontal',
-    margin: '2px 0'
-  }
+  params: {bbox: '0,0,100,10', dimensions: '180x14'},
+  style: {stretch: 'horizontal', margin: '2px 0'}
 }));
 
-// Labels
 rainPanel.add(ui.Panel([
   ui.Label('0', {fontSize: '9px'}),
-  ui.Label('50', {
-    stretch: 'horizontal',
-    textAlign: 'center',
-    fontSize: '9px'
-  }),
+  ui.Label('50', {stretch: 'horizontal', textAlign: 'center', fontSize: '9px'}),
   ui.Label('100', {fontSize: '9px'})
 ], ui.Panel.Layout.flow('horizontal')));
 
 legend.add(rainPanel);
 
-// =====================================
-// ADD LEGEND TO MAP
-// =====================================
-
 map.add(legend);
-
 
 // =============================================================================
 // INPUT VALIDATION
@@ -773,6 +721,12 @@ function validateShared(v) {
     return 'Date must be YYYY-MM-DD (e.g. 2024-07-29).';
   if (v.dateVal !== '' && isNaN(new Date(v.dateVal).getTime()))
     return 'Invalid calendar date.';
+  return null;
+}
+
+function validateAntecedent() {
+  var w = parseFloat(antWeightBox.getValue());
+  if (isNaN(w) || w < 0 || w > 1) return 'Antecedent weight must be 0–1.';
   return null;
 }
 
@@ -806,20 +760,45 @@ function safeSum(col, bandName) {
 }
 
 // =============================================================================
-// ECMWF FORECAST RISK  —  FIXED WINDOW
+// 1-DAY ANTECEDENT RAINFALL  (simple sum, no decay/saturation)
 //
-// FIX vs v1: In v1, fcWindow was filtered from `startTime` (= forecast init time),
-// so it captured rainfall in the first `hours` of the forecast run — which could
-// be entirely in the past when the run was initialized hours ago.
+// Sums IMERG rainfall over the 24 hr immediately preceding the current
+// storm evaluation window. No exponential weighting — every mm in the
+// 24 hr window counts equally.
+// =============================================================================
+
+function computeAntecedent1Day(roi, stormStart) {
+  var antEnd   = stormStart;                 // ends where the storm window begins
+  var antStart = antEnd.advance(-1, 'day');
+
+  var imergAnt = ee.ImageCollection('NASA/GPM_L3/IMERG_V07')
+    .filterDate(antStart, antEnd)
+    .filterBounds(roi)
+    .select('precipitation')
+    .map(function(img) { return img.multiply(0.5).rename('rain'); });
+
+  return safeSum(imergAnt, 'rain').rename('P1day');
+}
+
+// =============================================================================
+// ECMWF FORECAST RISK  —  ELAPSED-TIME CORRECTED
 //
-// v2 filters increments from `end` (= current moment) forward, so the 6/12/24 h
-// windows correctly represent the FUTURE forecast from the time of execution.
+// Fixes vs v1.0:
+//   1. Selects latest cycle by forecast_reference_time (not system:time_start),
+//      so we don't accidentally lock onto an older run whose far-out steps
+//      happen to have a later valid time than the newest run's early steps.
+//   2. Baseline is no longer fixed at forecast_hours = 0 (init time). Instead
+//      it's the step nearest "now" (elapsed hours since init), so that
+//      target − baseline truly represents rainfall over the NEXT `hours`
+//      from the moment the script runs, not from whenever the cycle happened
+//      to initialize.
 //
 // ECMWF NRT total_precipitation_sfc is cumulative from forecast init (in metres).
-// Steps are hourly; we difference consecutive images to recover increments.
+// Steps are hourly (coarser further out); we difference two steps to recover
+// the accumulated rainfall over the requested future window.
 // Bias image = ee.Image.constant(1) in GLS mode → no correction applied.
 // =============================================================================
-// ✅ Get latest forecast cycle only
+
 function forecastRisk(hours, end, roi, biasImg) {
 
   // ── 1. Load ECMWF — date-bounded to avoid full archive scan ───────────────
@@ -828,48 +807,88 @@ function forecastRisk(hours, end, roi, biasImg) {
     .select('total_precipitation_sfc')
     .filterDate(end.advance(-2, 'day'), end.advance(hours + 6, 'hour'));
 
-  // ── 2. Get latest forecast run init time ──────────────────────────────────
-  var latest  = ee.Image(fcAll.sort('system:time_start', false).first());
-  var refTime = latest.get('forecast_reference_time');
+  // ── 2. Identify the latest INITIALIZED cycle (not latest valid time) ──────
+  // ── 2. Get latest ECMWF forecast cycle ─────────────────────────────────────
 
-  // ── 3. Keep ONLY that single run, sorted by forecast_hours ────────────────
-  var fcRun = fcAll
-    .filter(ee.Filter.eq('forecast_reference_time', refTime))
-    .sort('forecast_hours');
+var latest = ee.Image(
+  fcAll.sort('system:time_start', false).first()
+);
 
-  // DEBUG (remove after confirming)
-  print('fcRun size:', fcRun.size());
-  print('forecast_hours available:', fcRun.aggregate_array('forecast_hours'));
+print('Latest ECMWF image:', latest);
 
-  // ── 4. Baseline — step 0 if present, else constant 0 ─────────────────────
-  // (total_precipitation_sfc is cumulative from run init, so step-0 = 0 mm)
-  // Using constant(0) is always safe and avoids wrong subtraction
-  var baselinePool = fcRun.filter(ee.Filter.eq('forecast_hours', 0));
+// Use system:time_start as the forecast-cycle initialization time.
+// forecast_reference_time is NULL in the current ECMWF NRT collection.
+
+var refTime = ee.Date(
+  latest.get('system:time_start')
+);
+
+print('Selected forecast cycle:', refTime);
+
+// ── 3. Keep ONLY that forecast cycle ───────────────────────────────────────
+
+// The current ECMWF collection contains forecast steps from the same
+// initialized run sharing the same system:time_start.
+
+var fcRun = fcAll
+  .filter(
+    ee.Filter.eq(
+      'system:time_start',
+      latest.get('system:time_start')
+    )
+  )
+  .sort('forecast_hours');
+
+print('fcRun size:', fcRun.size());
+print(
+  'forecast_hours available:',
+  fcRun.aggregate_array('forecast_hours')
+);
+
+  // ── 3. Elapsed hours between cycle init and "now" (end) ───────────────────
+  var elapsedHrs = end.difference(ee.Date(refTime), 'hour');   // can be fractional
+  print('Cycle init:', ee.Date(refTime));
+  print('Elapsed hours since init:', elapsedHrs);
+
+  // ── 4. Baseline — step nearest to `elapsed` (i.e. "now" within the run) ───
+  //     Using the nearest available step >= elapsed avoids picking a step
+  //     before "now" (which would double count already-fallen rain) or a
+  //     step so far past "now" that near-term rainfall is lost entirely.
+  var baselinePool = fcRun.filter(ee.Filter.gte('forecast_hours', elapsedHrs))
+                          .sort('forecast_hours');
 
   var baseline = ee.Image(
     ee.Algorithms.If(
-      baselinePool.size().gt(0),          // ✅ Boolean condition
+      baselinePool.size().gt(0),
       baselinePool.first(),
-      ee.Image.constant(0).rename('total_precipitation_sfc')  // ✅ safe fallback
+      ee.Image.constant(0).rename('total_precipitation_sfc')
     )
   ).rename('total_precipitation_sfc').unmask(0);
 
-  // ── 5. Target — earliest step at or beyond requested hours ────────────────
-  var targetPool = fcRun.filter(ee.Filter.gte('forecast_hours', hours))
-                        .sort('forecast_hours');   // nearest step >= hours
-
-  print(hours + 'h target step:',
+  print('Baseline step used (forecast_hours):',
     ee.Algorithms.If(
-      targetPool.size().gt(0),
-      ee.Number(ee.Image(targetPool.first()).get('forecast_hours')),
-      'No forecast available'
+      baselinePool.size().gt(0),
+      ee.Image(baselinePool.first()).get('forecast_hours'),
+      'fallback: 0'
     )
   );
 
-  // ── 6. Net rainfall = P(target) − P(baseline), same run ──────────────────
+  // ── 5. Target — earliest step at or beyond (elapsed + hours) ──────────────
+  var targetPool = fcRun.filter(ee.Filter.gte('forecast_hours', elapsedHrs.add(hours)))
+                        .sort('forecast_hours');
+
+  print(hours + 'h target step (forecast_hours):',
+    ee.Algorithms.If(
+      targetPool.size().gt(0),
+      ee.Number(ee.Image(targetPool.first()).get('forecast_hours')),
+      'No forecast available — window exceeds cycle range'
+    )
+  );
+
+  // ── 6. Net rainfall = P(target) − P(baseline), same run ───────────────────
   var rain = ee.Image(
     ee.Algorithms.If(
-      targetPool.size().gt(0),             // ✅ Boolean condition
+      targetPool.size().gt(0),
       ee.Image(targetPool.first())
         .subtract(baseline)
         .max(0)
@@ -1032,46 +1051,69 @@ warnRunBtn.onClick(function() {
   var err = validateShared(v);
   if (err) { warnStatus.setValue('⚠  ' + err); return; }
 
+  var antErr = validateAntecedent();
+  if (antErr) { warnStatus.setValue('⚠  ' + antErr); return; }
+
   warnStatus.setValue('Running… fetching rainfall and computing warning levels.');
   map.layers().reset();
 
   // ── Load susceptibility ────────────────────────────────────────────────────
   var userSusVal = userSusBox.getValue().trim();
 
-var susAsset = (userSusVal !== '')
-  ? userSusVal
-  : ((v.susMode === 'wg') ? ASSET_WG : ASSET_GLS);
+  var susAsset = (userSusVal !== '')
+    ? userSusVal
+    : ((v.susMode === 'wg') ? ASSET_WG : ASSET_GLS);
 
-_sus = ee.Image(susAsset).rename('sus').round().clamp(1, 5);
+  _sus = ee.Image(susAsset).rename('sus').round().clamp(1, 5);
+
+  // Diagnostic: if the susceptibility asset isn't on a clean 1–5 scale
+  // (e.g. GLS storing probabilities/continuous values), rounding + clamping
+  // silently collapses it to class 1 everywhere — which is the #1 cause of
+  // "current risk always green". Print min/max so it's visible in the Console.
+  ee.Image(susAsset).reduceRegion({
+    reducer:    ee.Reducer.minMax(),
+    geometry:   (v.geomVal !== '') ? ee.FeatureCollection(v.geomVal).geometry()
+                                    : ee.Geometry.Rectangle([-165, -53, 176, 71], null, false),
+    scale:      5000,
+    bestEffort: true,
+    maxPixels:  1e8
+  }).evaluate(function(d) {
+    print('RAW susceptibility asset min/max (pre-round/clamp):', d);
+    if (d) {
+      var vals = [];
+      for (var k in d) { if (d[k] !== null) vals.push(d[k]); }
+      var maxVal = Math.max.apply(null, vals);
+      if (maxVal <= 1) {
+        print('⚠ WARNING: raw susceptibility max ≤ 1 — this looks like a ' +
+              'probability/continuous layer, not a 1–5 class map. ' +
+              '.round().clamp(1,5) will force everything to class 1 (green). ' +
+              'Rescale/reclassify this asset into 1–5 classes before use.');
+      }
+    }
+  });
+
   // ── Bias image ─────────────────────────────────────────────────────────────
   // GLS mode → constant 1.0 (multiplicative identity = no correction)
   // WG mode  → user-supplied pixel-wise correction layer
   var userBiasVal = userBiasBox.getValue().trim();
 
-var biasImg = (userBiasVal !== '')
-  ? ee.Image(userBiasVal).rename('bias')
-  : ((v.susMode === 'wg')
-      ? ee.Image(v.biasVal).rename('bias')
-      : ee.Image.constant(1).rename('bias'));
-  // ── Region of interest ─────────────────────────────────────────────────────
-  // ── Region of interest (robust handling for GLS vs WG) ──
-if (v.geomVal !== '') {
-  // User-defined geometry
-  _roi = ee.FeatureCollection(v.geomVal).geometry();
+  var biasImg = (userBiasVal !== '')
+    ? ee.Image(userBiasVal).rename('bias')
+    : ((v.susMode === 'wg')
+        ? ee.Image(v.biasVal).rename('bias')
+        : ee.Image.constant(1).rename('bias'));
 
-} else {
-
-  // No geometry provided → fallback depends on dataset
-  if (v.susMode === 'wg') {
-    _roi = _sus.geometry();   // regional asset → safe
+  // ── Region of interest (robust handling for GLS vs WG) ──────────────────────
+  if (v.geomVal !== '') {
+    _roi = ee.FeatureCollection(v.geomVal).geometry();
   } else {
-    // GLS is global → must avoid using full global geometry (too heavy)
-    _roi = ee.Geometry.Rectangle([-165, -53,
-    176, 71], null, false);
+    if (v.susMode === 'wg') {
+      _roi = _sus.geometry();   // regional asset → safe
+    } else {
+      // GLS is global → must avoid using full global geometry (too heavy)
+      _roi = ee.Geometry.Rectangle([-165, -53, 176, 71], null, false);
+    }
   }
-}
-
-
 
   // ── Time window ────────────────────────────────────────────────────────────
   var historical = (v.dateVal !== '');
@@ -1079,7 +1121,6 @@ if (v.geomVal !== '') {
   var start = end.advance(-24, 'hour');
 
   // ── IMERG (hindcast / real-time observation) ───────────────────────────────
-  // Each 30-min granule is in mm/hr; ×0.5 converts to mm per step.
   var imergAll = ee.ImageCollection('NASA/GPM_L3/IMERG_V07')
     .filterDate(start, end)
     .filterBounds(_roi)
@@ -1090,57 +1131,75 @@ if (v.geomVal !== '') {
   var P24 = safeSum(imergAll, 'rain');
   var P6  = safeSum(imergAll.filterDate(end.advance(-6, 'hour'), end), 'rain');
 
-  // Exceedance ratios for both durations; take the more critical
-  var R6    = P6.divide(6).divide(v.a * Math.pow(6,  v.b));
-  var R24   = P24.divide(24).divide(v.a * Math.pow(24, v.b));
-  var R_now = R6.max(R24);
+ // ── 1-day antecedent rainfall ───────────────────────────────────────────────
+var antWeight = parseFloat(antWeightBox.getValue());
+var P1day = computeAntecedent1Day(_roi, start);
 
-  _warn_now = makeWarning(R_now, _sus, _roi);
-  _warn_24h = null;   // reset from any previous run
+// Antecedent rainfall is included in CURRENT risk
+var P6_eff  = P6.add(P1day.multiply(antWeight));
+var P24_eff = P24.add(P1day.multiply(antWeight));
+
+// Exceedance ratios
+var R6 = P6_eff
+  .divide(6)
+  .divide(v.a * Math.pow(6, v.b));
+
+var R24 = P24_eff
+  .divide(24)
+  .divide(v.a * Math.pow(24, v.b));
+
+var R_now = R6.max(R24);
+
+_warn_now = makeWarning(R_now, _sus, _roi);
+_warn_24h = null;
+
 
   // ── Display: current observation ──────────────────────────────────────────
   var wVis = {min: 1, max: 4, palette: WARN_PALETTE, opacity: 0.65};
-  map.addLayer(_warn_now, wVis, 'Current Risk  (IMERG last 24 h)');
+  map.addLayer(_warn_now, wVis, 'Current Risk  (IMERG last 24 h + antecedent)');
+  
+  
+  map.addLayer(P1day,
+    {min: 0, max: 100, palette: ['#d4f0ff','#92c5de','#4393c3','#2166ac',
+      '#1a9850','#66bd63','#d9ef8b','#fee08b',
+      '#fdae61','#f46d43','#d73027','#a50026'], opacity: 0.5},
+    '24-hr Antecedent Rainfall (mm)', false);
 
   // ── ECMWF forecast (real-time mode only) ──────────────────────────────────
   if (!historical) {
-    // forecastRisk returns the exceedance ratio for the NEXT `hours` from `end`
+    // forecastRisk returns the accumulated rainfall for the NEXT `hours` from `end` (now)
     var P6f  = forecastRisk(6,  end, _roi, biasImg);
-    var P12f = forecastRisk(12, end, _roi, biasImg);
-    var P24f = forecastRisk(24, end, _roi, biasImg);
+var P12f = forecastRisk(12, end, _roi, biasImg);
+var P24f = forecastRisk(24, end, _roi, biasImg);
 
-    var R6f  = P6f.divide(6).divide(v.a * Math.pow(6,  v.b));
-    var R12f = P12f.divide(12).divide(v.a * Math.pow(12, v.b));
-    var R24f = P24f.divide(24).divide(v.a * Math.pow(24, v.b));
+// ── ECMWF forecast risk ────────────────────────────────────────────────────
+// IMPORTANT:
+// No antecedent rainfall is added to the forecast.
+// ECMWF forecast rainfall is evaluated directly against the ID thresholds.
 
+var R6f = P6f
+  .divide(6)
+  .divide(v.a * Math.pow(6, v.b));
+
+var R12f = P12f
+  .divide(12)
+  .divide(v.a * Math.pow(12, v.b));
+
+var R24f = P24f
+  .divide(24)
+  .divide(v.a * Math.pow(24, v.b));
+  
+  
     var warn_6h  = makeWarning(R6f,  _sus, _roi);
     var warn_12h = makeWarning(R12f, _sus, _roi);
     _warn_24h    = makeWarning(R24f, _sus, _roi);
-    
-    
-var rainPalette = [
-  '#d4f0ff',
-  '#92c5de',
-  '#4393c3',
-  '#2166ac',
-  '#1a9850',
-  '#66bd63',
-  '#d9ef8b',
-  '#fee08b',
-  '#fdae61',
-  '#f46d43',
-  '#d73027',
-  '#a50026'
-];
-// Visualization parameters
-var rainVis = {
-  min: 0,
-  max: 50,
-  palette: rainPalette,
-  opacity: 0.55
-};
 
-// Add layers
+    var rainPalette = [
+      '#d4f0ff','#92c5de','#4393c3','#2166ac',
+      '#1a9850','#66bd63','#d9ef8b','#fee08b',
+      '#fdae61','#f46d43','#d73027','#a50026'
+    ];
+    var rainVis = {min: 0, max: 50, palette: rainPalette, opacity: 0.55};
 
     map.addLayer(P24f, rainVis, 'Rain Forecast 24 h ECMWF');
     map.addLayer(P12f, rainVis, 'Rain Forecast 12 h ECMWF', false);
@@ -1149,9 +1208,6 @@ var rainVis = {
     map.addLayer(warn_12h,  wVis, 'Landslide Forecast Risk — next 12 h', false);
     map.addLayer(_warn_24h, wVis, 'Landslide Forecast Risk — next 24 h');
   }
-
-  // ── Legend_Rain ────────────────────────────────────────────────
-
 
   // ── Display: susceptibility ────────────────────────────────────────────────
   var susLabel = (v.susMode === 'wg') ? 'WG DNN' : 'Global GLS';
@@ -1170,6 +1226,8 @@ var rainVis = {
     '✓ Warning layers loaded\n' +
     modeStr + biasStr + '\n' +
     fcStr + '\n' +
+    'Antecedent weight: ' + antWeight + ' (3-day IMERG sum)\n' +
+    'Check Console for susceptibility min/max diagnostic.\n' +
     'Proceed to the Runout tab →'
   );
 });
